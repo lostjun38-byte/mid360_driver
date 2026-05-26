@@ -8,3 +8,4 @@ mid360_driver:
         is_topic_name_with_lidar_ip: false # 是否在话题名后面加雷达ip，可以用于区分多个雷达
         publish_type: pointcloud2 # 发布消息类型: "pointcloud2" 或 "custom" (livox_ros_driver2::msg::CustomMsg)
         lidar_id: 0 # CustomMsg.lidar_id 字段值（单雷达模式生效；多雷达模式自动用 IP 最低字节），范围 [0, 255]
+        enable_tag_filter: true # 是否过滤 Livox tag 非零点 (噪声/多回波/遮挡)；false 时所有点都传给下游，tag 字段保留原值

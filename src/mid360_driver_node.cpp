@@ -202,6 +202,7 @@ namespace mid360_driver {
         bool is_topic_name_with_lidar_ip = declare_parameter<bool>("is_topic_name_with_lidar_ip");
         std::string publish_type_str = declare_parameter<std::string>("publish_type", "pointcloud2");
         int lidar_id_param = declare_parameter<int>("lidar_id", 0);
+        bool enable_tag_filter = declare_parameter<bool>("enable_tag_filter", true);
         if (lidar_id_param < 0 || lidar_id_param > 255) {
             throw std::invalid_argument("lidar_id must be in [0, 255], got: " + std::to_string(lidar_id_param));
         }
@@ -221,6 +222,7 @@ namespace mid360_driver {
         mid360_driver = std::make_unique<mid360_driver::Mid360Driver>(
                 io_context,
                 asio::ip::make_address(host_ip),
+                enable_tag_filter,
                 [this, is_topic_name_with_lidar_ip](const asio::ip::address &lidar_ip, const std::vector<Point> &points) {
                     mutex.lock();
                     if (is_topic_name_with_lidar_ip) {

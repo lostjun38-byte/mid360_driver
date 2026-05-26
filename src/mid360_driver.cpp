@@ -100,9 +100,11 @@ namespace mid360_driver {
 
     Mid360Driver::Mid360Driver(asio::io_context &io_context,
                                const asio::ip::address &host_ip,
+                               bool enable_tag_filter,
                                const std::function<void(const asio::ip::address &lidar_ip, const std::vector<Point> &points)> &on_receive_pointcloud,
                                const std::function<void(const asio::ip::address &lidar_ip, const ImuMsg &imu_msg)> &on_receive_imu)
-        : host_ip(host_ip),
+        : enable_tag_filter(enable_tag_filter),
+          host_ip(host_ip),
           receive_pointcloud_socket(io_context),
           receive_imu_socket(io_context),
           on_receive_pointcloud(on_receive_pointcloud),
@@ -141,6 +143,9 @@ namespace mid360_driver {
             const auto &header = *reinterpret_cast<const DataHeader *>(buffer);
             uint64_t header_timestamp_ns = header.timestamp;
             if (header.time_type == TimestampType::kTimestampTypeNoSync) {
+                // ⚠ TS1: NoSync 模式下仅在首包计算一次 host↔lidar delta，后续不再做 drift correction。
+                // 长时间运行 host 和 lidar 晶振漂移（典型 ~10ppm，即每小时 ~36ms）会累积误差，
+                // SLAM/LIO 精度会逐渐恶化。生产环境强烈建议使用 PTP 或 GPS 时间同步。
                 auto [iter, inserted] = delta_time_map.try_emplace(sender_endpoint.address());
                 if (inserted) {
                     const uint64_t now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -157,13 +162,14 @@ namespace mid360_driver {
             const uint32_t interval_ns = static_cast<uint32_t>(header.time_interval) * 100u;
             const uint32_t dot_num = header.dot_num;
             const uint32_t denom = dot_num > 1 ? dot_num - 1 : 1;
+            const bool filter_tag = enable_tag_filter;
             points.clear();
             points.reserve(dot_num);
             if (header.data_type == DataType::kLivoxLidarCartesianCoordinateHighData) {
                 const auto *raw_points = reinterpret_cast<const CartesianHighPoint *>(buffer + sizeof(DataHeader));
                 for (size_t i = 0; i < dot_num; ++i) {
                     const auto &raw_point = raw_points[i];
-                    if ((raw_point.tag & 0b00110000) != 0b00000000 || (raw_point.tag & 0b00001100) != 0b00000000 || (raw_point.tag & 0b00000011) != 0b00000000) {
+                    if (filter_tag && ((raw_point.tag & 0b00110000) != 0b00000000 || (raw_point.tag & 0b00001100) != 0b00000000 || (raw_point.tag & 0b00000011) != 0b00000000)) {
                         continue;
                     }
                     Point point;// NOLINT(cppcoreguidelines-pro-type-member-init)
@@ -180,7 +186,7 @@ namespace mid360_driver {
                 const auto *raw_points = reinterpret_cast<const CartesianLowPoint *>(buffer + sizeof(DataHeader));
                 for (size_t i = 0; i < dot_num; ++i) {
                     const auto &raw_point = raw_points[i];
-                    if ((raw_point.tag & 0b00110000) != 0b00000000 || (raw_point.tag & 0b00001100) != 0b00000000 || (raw_point.tag & 0b00000011) != 0b00000000) {
+                    if (filter_tag && ((raw_point.tag & 0b00110000) != 0b00000000 || (raw_point.tag & 0b00001100) != 0b00000000 || (raw_point.tag & 0b00000011) != 0b00000000)) {
                         continue;
                     }
                     Point point;// NOLINT(cppcoreguidelines-pro-type-member-init)
@@ -197,7 +203,7 @@ namespace mid360_driver {
                 const auto *raw_points = reinterpret_cast<const SphericalPoint *>(buffer + sizeof(DataHeader));
                 for (size_t i = 0; i < dot_num; ++i) {
                     const auto &raw_point = raw_points[i];
-                    if ((raw_point.tag & 0b00110000) != 0b00000000 || (raw_point.tag & 0b00001100) != 0b00000000 || (raw_point.tag & 0b00000011) != 0b00000000) {
+                    if (filter_tag && ((raw_point.tag & 0b00110000) != 0b00000000 || (raw_point.tag & 0b00001100) != 0b00000000 || (raw_point.tag & 0b00000011) != 0b00000000)) {
                         continue;
                     }
                     Point point;// NOLINT(cppcoreguidelines-pro-type-member-init)

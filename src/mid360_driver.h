@@ -42,6 +42,7 @@ namespace mid360_driver {
     class Mid360Driver {
     private:
         std::atomic<bool> is_running = true;
+        bool enable_tag_filter = true;
         asio::ip::address host_ip;
         asio::ip::udp::socket receive_pointcloud_socket;
         asio::ip::udp::socket receive_imu_socket;
@@ -53,6 +54,7 @@ namespace mid360_driver {
     public:
         Mid360Driver(asio::io_context &io_context,
                      const asio::ip::address &host_ip,
+                     bool enable_tag_filter,
                      const std::function<void(const asio::ip::address &lidar_ip, const std::vector<Point> &points)> &on_receive_pointcloud,
                      const std::function<void(const asio::ip::address &lidar_ip, const ImuMsg &imu_msg)> &on_receive_imu);
 

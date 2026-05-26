@@ -5,6 +5,10 @@ project(mid360_driver)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+add_compile_options(-fcoroutines)
+
+add_compile_definitions(ASIO_HAS_CO_AWAIT)
+
 # enable color output
 set(CMAKE_COLOR_DIAGNOSTICS ON)
 

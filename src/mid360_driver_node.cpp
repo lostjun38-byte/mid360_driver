@@ -8,17 +8,31 @@
 
 namespace mid360_driver {
 
-    void LidarPublisher::make_sure_init(rclcpp::Node &node, const std::string &lidar_topic, const std::string &imu_topic) {
+    static constexpr uint64_t kNsPerSec = 1'000'000'000ULL;
+
+    static inline void fill_stamp_from_ns(builtin_interfaces::msg::Time &stamp, uint64_t ts_ns) {
+        stamp.sec = static_cast<int32_t>(ts_ns / kNsPerSec);
+        stamp.nanosec = static_cast<uint32_t>(ts_ns % kNsPerSec);
+    }
+
+    void LidarPublisher::make_sure_init(rclcpp::Node &node, const std::string &lidar_topic, const std::string &imu_topic, PublishType type) {
         if (!is_init) {
-            pointcloud_publisher = node.create_publisher<sensor_msgs::msg::PointCloud2>(lidar_topic, 1000);
+            publish_type = type;
+            if (publish_type == PublishType::Custom) {
+                custom_publisher = node.create_publisher<livox_ros_driver2::msg::CustomMsg>(lidar_topic, 1000);
+            } else {
+                pointcloud_publisher = node.create_publisher<sensor_msgs::msg::PointCloud2>(lidar_topic, 1000);
+            }
             imu_publisher = node.create_publisher<sensor_msgs::msg::Imu>(imu_topic, 1000);
             is_init = true;
         }
     }
 
-    void LidarPublisher::make_sure_init(rclcpp::Node &node, const std::string &lidar_topic, const std::string &imu_topic, const asio::ip::address &lidar_ip) {
+    void LidarPublisher::make_sure_init(rclcpp::Node &node, const std::string &lidar_topic, const std::string &imu_topic, PublishType type, const asio::ip::address &lidar_ip) {
         if (!is_init) {
+            publish_type = type;
             auto lidar_ip_bytes = lidar_ip.to_v4().to_bytes();
+            lidar_id = lidar_ip_bytes[3];
             std::string lidar_ip_str;
             lidar_ip_str.push_back('_');
             lidar_ip_str.append(std::to_string(static_cast<int>(lidar_ip_bytes[0])));
@@ -28,10 +42,18 @@ namespace mid360_driver {
             lidar_ip_str.append(std::to_string(static_cast<int>(lidar_ip_bytes[2])));
             lidar_ip_str.push_back('_');
             lidar_ip_str.append(std::to_string(static_cast<int>(lidar_ip_bytes[3])));
-            pointcloud_publisher = node.create_publisher<sensor_msgs::msg::PointCloud2>(lidar_topic + lidar_ip_str, 1000);
+            if (publish_type == PublishType::Custom) {
+                custom_publisher = node.create_publisher<livox_ros_driver2::msg::CustomMsg>(lidar_topic + lidar_ip_str, 1000);
+            } else {
+                pointcloud_publisher = node.create_publisher<sensor_msgs::msg::PointCloud2>(lidar_topic + lidar_ip_str, 1000);
+            }
             imu_publisher = node.create_publisher<sensor_msgs::msg::Imu>(imu_topic + lidar_ip_str, 1000);
             is_init = true;
         }
+    }
+
+    void LidarPublisher::set_lidar_id(uint8_t id) {
+        lidar_id = id;
     }
 
     void LidarPublisher::on_receive_pointcloud(const std::vector<Point> &points) {
@@ -56,19 +78,18 @@ namespace mid360_driver {
         if (points_to_publish.empty()) {
             return;
         }
-        double timestamp = std::numeric_limits<double>::max();
+        uint64_t t_min_ns = std::numeric_limits<uint64_t>::max();
         for (const auto &point: points_to_publish) {
-            if (point.timestamp < timestamp) {
-                timestamp = point.timestamp;
+            if (point.timestamp < t_min_ns) {
+                t_min_ns = point.timestamp;
             }
         }
         sensor_msgs::msg::PointCloud2 msg;
-        msg.header.stamp.sec = std::floor(timestamp);
-        msg.header.stamp.nanosec = static_cast<uint32_t>((timestamp - msg.header.stamp.sec) * 1e9);
+        fill_stamp_from_ns(msg.header.stamp, t_min_ns);
         msg.header.frame_id = frame_id;
         msg.width = points_to_publish.size();
         msg.height = 1;
-        msg.fields.reserve(4);
+        msg.fields.reserve(5);
         sensor_msgs::msg::PointField field;
         field.name = "x";
         field.offset = 0;
@@ -109,18 +130,56 @@ namespace mid360_driver {
             ++pointer;
             *pointer = point.intensity;
             ++pointer;
-            *reinterpret_cast<double *>(pointer) = point.timestamp;
+            *reinterpret_cast<double *>(pointer) = static_cast<double>(point.timestamp) * 1e-9;
             pointer += 2;
         }
         msg.is_dense = true;
         pointcloud_publisher->publish(msg);
     }
 
+    void LidarPublisher::publish_custom(const std::string &frame_id) const {
+        if (points_to_publish.empty()) {
+            return;
+        }
+        uint64_t timebase_ns = std::numeric_limits<uint64_t>::max();
+        for (const auto &point: points_to_publish) {
+            if (point.timestamp < timebase_ns) {
+                timebase_ns = point.timestamp;
+            }
+        }
+        livox_ros_driver2::msg::CustomMsg msg;
+        fill_stamp_from_ns(msg.header.stamp, timebase_ns);
+        msg.header.frame_id = frame_id;
+        msg.timebase = timebase_ns;
+        msg.point_num = points_to_publish.size();
+        msg.lidar_id = lidar_id;
+        msg.points.resize(points_to_publish.size());
+        for (size_t i = 0; i < points_to_publish.size(); ++i) {
+            const auto &p = points_to_publish[i];
+            auto &pt = msg.points[i];
+            pt.offset_time = static_cast<uint32_t>(p.timestamp - timebase_ns);
+            pt.x = p.x;
+            pt.y = p.y;
+            pt.z = p.z;
+            pt.reflectivity = static_cast<uint8_t>(p.intensity);
+            pt.tag = p.tag;
+            pt.line = p.line;
+        }
+        custom_publisher->publish(msg);
+    }
+
+    void LidarPublisher::publish_lidar(const std::string &frame_id) const {
+        if (publish_type == PublishType::Custom) {
+            publish_custom(frame_id);
+        } else {
+            publish_pointcloud(frame_id);
+        }
+    }
+
     void LidarPublisher::publish_imu(const std::string &frame_id) const {
         for (const auto &imu: imu_to_publish) {
             sensor_msgs::msg::Imu msg;
-            msg.header.stamp.sec = std::floor(imu.timestamp);
-            msg.header.stamp.nanosec = static_cast<uint32_t>((imu.timestamp - msg.header.stamp.sec) * 1e9);
+            fill_stamp_from_ns(msg.header.stamp, imu.timestamp);
             msg.header.frame_id = frame_id;
             msg.angular_velocity.x = imu.angular_velocity_x;
             msg.angular_velocity.y = imu.angular_velocity_y;
@@ -141,8 +200,23 @@ namespace mid360_driver {
         std::string host_ip = declare_parameter<std::string>("host_ip");
         double lidar_publish_time_interval = declare_parameter<double>("lidar_publish_time_interval");
         bool is_topic_name_with_lidar_ip = declare_parameter<bool>("is_topic_name_with_lidar_ip");
+        std::string publish_type_str = declare_parameter<std::string>("publish_type", "pointcloud2");
+        int lidar_id_param = declare_parameter<int>("lidar_id", 0);
+        if (lidar_id_param < 0 || lidar_id_param > 255) {
+            throw std::invalid_argument("lidar_id must be in [0, 255], got: " + std::to_string(lidar_id_param));
+        }
+        const auto single_lidar_id = static_cast<uint8_t>(lidar_id_param);
+        PublishType publish_type;
+        if (publish_type_str == "pointcloud2") {
+            publish_type = PublishType::PointCloud2;
+        } else if (publish_type_str == "custom") {
+            publish_type = PublishType::Custom;
+        } else {
+            throw std::invalid_argument("publish_type must be \"pointcloud2\" or \"custom\", got: " + publish_type_str);
+        }
         if (!is_topic_name_with_lidar_ip) {
-            lidar_publisher.make_sure_init(*this, lidar_topic, imu_topic);
+            lidar_publisher.make_sure_init(*this, lidar_topic, imu_topic, publish_type);
+            lidar_publisher.set_lidar_id(single_lidar_id);
         }
         mid360_driver = std::make_unique<mid360_driver::Mid360Driver>(
                 io_context,
@@ -150,8 +224,11 @@ namespace mid360_driver {
                 [this, is_topic_name_with_lidar_ip](const asio::ip::address &lidar_ip, const std::vector<Point> &points) {
                     mutex.lock();
                     if (is_topic_name_with_lidar_ip) {
-                        auto iter = muti_lidar_publisher.try_emplace(lidar_ip).first;
-                        iter->second.on_receive_pointcloud(points);
+                        auto iter = muti_lidar_publisher.find(lidar_ip);
+                        if (iter == muti_lidar_publisher.end()) {
+                            iter = muti_lidar_publisher.emplace(lidar_ip, std::make_unique<LidarPublisher>()).first;
+                        }
+                        iter->second->on_receive_pointcloud(points);
                     } else {
                         lidar_publisher.on_receive_pointcloud(points);
                     }
@@ -160,46 +237,50 @@ namespace mid360_driver {
                 [this, is_topic_name_with_lidar_ip](const asio::ip::address &lidar_ip, const ImuMsg &imu_msg) {
                     mutex.lock();
                     if (is_topic_name_with_lidar_ip) {
-                        auto iter = muti_lidar_publisher.try_emplace(lidar_ip).first;
-                        iter->second.on_receive_imu(imu_msg);
+                        auto iter = muti_lidar_publisher.find(lidar_ip);
+                        if (iter == muti_lidar_publisher.end()) {
+                            iter = muti_lidar_publisher.emplace(lidar_ip, std::make_unique<LidarPublisher>()).first;
+                        }
+                        iter->second->on_receive_imu(imu_msg);
                     } else {
                         lidar_publisher.on_receive_imu(imu_msg);
                     }
                     mutex.unlock();
                 });
         if (is_topic_name_with_lidar_ip) {
-            publish_pointcloud_timer = rclcpp::create_timer(this, get_clock(), std::chrono::milliseconds(100), [this, lidar_topic, imu_topic, lidar_frame]() {
+            publish_pointcloud_timer = rclcpp::create_timer(this, get_clock(), std::chrono::milliseconds(100), [this, lidar_topic, imu_topic, lidar_frame, publish_type]() {
                 mutex.lock();
                 for (auto &[lidar_ip, lidar_publisher]: muti_lidar_publisher) {
-                    lidar_publisher.prepare_pointcloud_to_publish();
+                    lidar_publisher->prepare_pointcloud_to_publish();
                 }
                 if (muti_lidar_publisher_temp.size() != muti_lidar_publisher.size()) {
                     muti_lidar_publisher_temp.clear();
+                    muti_lidar_publisher_temp.reserve(muti_lidar_publisher.size());
                     for (auto &[lidar_ip, lidar_publisher]: muti_lidar_publisher) {
-                        muti_lidar_publisher_temp.emplace_back(lidar_ip, &lidar_publisher);
+                        muti_lidar_publisher_temp.emplace_back(lidar_ip, lidar_publisher.get());
                     }
                 }
                 mutex.unlock();
                 for (auto &[lidar_ip, lidar_publisher]: muti_lidar_publisher_temp) {
-                    lidar_publisher->make_sure_init(*this, lidar_topic, imu_topic, lidar_ip);
-                    lidar_publisher->publish_pointcloud(lidar_frame);
+                    lidar_publisher->make_sure_init(*this, lidar_topic, imu_topic, publish_type, lidar_ip);
+                    lidar_publisher->publish_lidar(lidar_frame);
                 }
             });
-            publish_imu_timer = rclcpp::create_timer(this, get_clock(), std::chrono::milliseconds(1), [this, lidar_topic, imu_topic, imu_frame]() {
-                muti_lidar_publisher_temp.clear();
+            publish_imu_timer = rclcpp::create_timer(this, get_clock(), std::chrono::milliseconds(1), [this, lidar_topic, imu_topic, imu_frame, publish_type]() {
                 mutex.lock();
                 for (auto &[lidar_ip, lidar_publisher]: muti_lidar_publisher) {
-                    lidar_publisher.prepare_imu_to_publish();
+                    lidar_publisher->prepare_imu_to_publish();
                 }
                 if (muti_lidar_publisher_temp.size() != muti_lidar_publisher.size()) {
                     muti_lidar_publisher_temp.clear();
+                    muti_lidar_publisher_temp.reserve(muti_lidar_publisher.size());
                     for (auto &[lidar_ip, lidar_publisher]: muti_lidar_publisher) {
-                        muti_lidar_publisher_temp.emplace_back(lidar_ip, &lidar_publisher);
+                        muti_lidar_publisher_temp.emplace_back(lidar_ip, lidar_publisher.get());
                     }
                 }
                 mutex.unlock();
                 for (auto &[lidar_ip, lidar_publisher]: muti_lidar_publisher_temp) {
-                    lidar_publisher->make_sure_init(*this, lidar_topic, imu_topic, lidar_ip);
+                    lidar_publisher->make_sure_init(*this, lidar_topic, imu_topic, publish_type, lidar_ip);
                     lidar_publisher->publish_imu(imu_frame);
                 }
             });
@@ -208,7 +289,7 @@ namespace mid360_driver {
                 mutex.lock();
                 lidar_publisher.prepare_pointcloud_to_publish();
                 mutex.unlock();
-                lidar_publisher.publish_pointcloud(lidar_frame);
+                lidar_publisher.publish_lidar(lidar_frame);
             });
             publish_imu_timer = rclcpp::create_timer(this, get_clock(), std::chrono::milliseconds(1), [this, imu_frame]() {
                 mutex.lock();

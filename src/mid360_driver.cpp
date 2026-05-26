@@ -139,57 +139,69 @@ namespace mid360_driver {
                 continue;
             }
             const auto &header = *reinterpret_cast<const DataHeader *>(buffer);
-            double header_timestamp = static_cast<double>(header.timestamp) * 1e-9;
+            uint64_t header_timestamp_ns = header.timestamp;
             if (header.time_type == TimestampType::kTimestampTypeNoSync) {
                 auto [iter, inserted] = delta_time_map.try_emplace(sender_endpoint.address());
                 if (inserted) {
-                    auto now = static_cast<double>(std::chrono::high_resolution_clock::now().time_since_epoch().count()) * 1e-9;
-                    iter->second = now - header_timestamp;
-                    header_timestamp = now;
+                    const uint64_t now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                    std::chrono::system_clock::now().time_since_epoch())
+                                                    .count();
+                    iter->second = static_cast<int64_t>(now_ns) - static_cast<int64_t>(header_timestamp_ns);
+                    header_timestamp_ns = now_ns;
                 } else {
-                    header_timestamp += iter->second;
+                    header_timestamp_ns = static_cast<uint64_t>(static_cast<int64_t>(header_timestamp_ns) + iter->second);
                 }
             }
+            // per-point offset within this packet, in ns.
+            // time_interval unit is 0.1us = 100 ns; it spans first->last point, so denominator is (dot_num - 1).
+            const uint32_t interval_ns = static_cast<uint32_t>(header.time_interval) * 100u;
+            const uint32_t dot_num = header.dot_num;
+            const uint32_t denom = dot_num > 1 ? dot_num - 1 : 1;
             points.clear();
-            points.reserve(header.dot_num);
+            points.reserve(dot_num);
             if (header.data_type == DataType::kLivoxLidarCartesianCoordinateHighData) {
                 const auto *raw_points = reinterpret_cast<const CartesianHighPoint *>(buffer + sizeof(DataHeader));
-                for (size_t i = 0; i < header.dot_num; ++i) {
+                for (size_t i = 0; i < dot_num; ++i) {
                     const auto &raw_point = raw_points[i];
                     if ((raw_point.tag & 0b00110000) != 0b00000000 || (raw_point.tag & 0b00001100) != 0b00000000 || (raw_point.tag & 0b00000011) != 0b00000000) {
                         continue;
                     }
                     Point point;// NOLINT(cppcoreguidelines-pro-type-member-init)
-                    point.timestamp = header_timestamp + static_cast<double>(header.time_interval * i) / header.dot_num * 1e-10;
+                    point.timestamp = header_timestamp_ns + static_cast<uint64_t>(interval_ns) * i / denom;
                     point.x = static_cast<float>(raw_point.x * 0.001);
                     point.y = static_cast<float>(raw_point.y * 0.001);
                     point.z = static_cast<float>(raw_point.z * 0.001);
                     point.intensity = raw_point.reflectivity;
+                    point.tag = raw_point.tag;
+                    point.line = 0;
                     points.push_back(point);
                 }
             } else if (header.data_type == DataType::kLivoxLidarCartesianCoordinateLowData) {
                 const auto *raw_points = reinterpret_cast<const CartesianLowPoint *>(buffer + sizeof(DataHeader));
-                for (size_t i = 0; i < header.dot_num; ++i) {
+                for (size_t i = 0; i < dot_num; ++i) {
                     const auto &raw_point = raw_points[i];
                     if ((raw_point.tag & 0b00110000) != 0b00000000 || (raw_point.tag & 0b00001100) != 0b00000000 || (raw_point.tag & 0b00000011) != 0b00000000) {
                         continue;
                     }
                     Point point;// NOLINT(cppcoreguidelines-pro-type-member-init)
-                    point.timestamp = header_timestamp + static_cast<double>(header.time_interval * i) / header.dot_num * 1e-10;
+                    point.timestamp = header_timestamp_ns + static_cast<uint64_t>(interval_ns) * i / denom;
                     point.x = static_cast<float>(raw_point.x * 0.001);
                     point.y = static_cast<float>(raw_point.y * 0.001);
                     point.z = static_cast<float>(raw_point.z * 0.001);
                     point.intensity = raw_point.reflectivity;
+                    point.tag = raw_point.tag;
+                    point.line = 0;
                     points.push_back(point);
                 }
             } else if (header.data_type == DataType::kLivoxLidarSphericalCoordinateData) {
                 const auto *raw_points = reinterpret_cast<const SphericalPoint *>(buffer + sizeof(DataHeader));
-                for (size_t i = 0; i < header.dot_num; ++i) {
+                for (size_t i = 0; i < dot_num; ++i) {
                     const auto &raw_point = raw_points[i];
                     if ((raw_point.tag & 0b00110000) != 0b00000000 || (raw_point.tag & 0b00001100) != 0b00000000 || (raw_point.tag & 0b00000011) != 0b00000000) {
                         continue;
                     }
                     Point point;// NOLINT(cppcoreguidelines-pro-type-member-init)
+                    point.timestamp = header_timestamp_ns + static_cast<uint64_t>(interval_ns) * i / denom;
                     double radius = raw_point.depth / 1000.0;
                     double theta = raw_point.theta / 100.0 / 180 * M_PI;
                     double phi = raw_point.phi / 100.0 / 180 * M_PI;
@@ -197,6 +209,8 @@ namespace mid360_driver {
                     point.y = static_cast<float>(radius * sin(theta) * sin(phi));
                     point.z = static_cast<float>(radius * cos(theta));
                     point.intensity = raw_point.reflectivity;
+                    point.tag = raw_point.tag;
+                    point.line = 0;
                     points.push_back(point);
                 }
             }
@@ -217,20 +231,22 @@ namespace mid360_driver {
                 continue;
             }
             const auto &header = *reinterpret_cast<const DataHeader *>(buffer);
-            double header_timestamp = static_cast<double>(header.timestamp) * 1e-9;
+            uint64_t header_timestamp_ns = header.timestamp;
             if (header.time_type == TimestampType::kTimestampTypeNoSync) {
                 auto [iter, inserted] = delta_time_map.try_emplace(sender_endpoint.address());
                 if (inserted) {
-                    auto now = static_cast<double>(std::chrono::high_resolution_clock::now().time_since_epoch().count()) * 1e-9;
-                    iter->second = now - header_timestamp;
-                    header_timestamp = now;
+                    const uint64_t now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                    std::chrono::system_clock::now().time_since_epoch())
+                                                    .count();
+                    iter->second = static_cast<int64_t>(now_ns) - static_cast<int64_t>(header_timestamp_ns);
+                    header_timestamp_ns = now_ns;
                 } else {
-                    header_timestamp += iter->second;
+                    header_timestamp_ns = static_cast<uint64_t>(static_cast<int64_t>(header_timestamp_ns) + iter->second);
                 }
             }
             const auto &raw_imu = *reinterpret_cast<const Imu *>(buffer + sizeof(DataHeader));
             ImuMsg imu_msg;// NOLINT(cppcoreguidelines-pro-type-member-init)
-            imu_msg.timestamp = header_timestamp;
+            imu_msg.timestamp = header_timestamp_ns;
             imu_msg.angular_velocity_x = raw_imu.angular_velocity_x;
             imu_msg.angular_velocity_y = raw_imu.angular_velocity_y;
             imu_msg.angular_velocity_z = raw_imu.angular_velocity_z;

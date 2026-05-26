@@ -7,6 +7,8 @@
 #pragma once
 
 #define ASIO_NO_DEPRECATED
+#include <cstdint>
+#include <utility>
 #include <asio.hpp>
 #include <atomic>
 #include <functional>
@@ -16,13 +18,15 @@
 namespace mid360_driver {
 
     struct Point {
-        double timestamp;
+        uint64_t timestamp;// Unix epoch, nanoseconds
         float x, y, z;
         float intensity;
+        uint8_t tag;
+        uint8_t line;
     };
 
     struct ImuMsg {
-        double timestamp;
+        uint64_t timestamp;// Unix epoch, nanoseconds
         float angular_velocity_x;
         float angular_velocity_y;
         float angular_velocity_z;
@@ -42,7 +46,7 @@ namespace mid360_driver {
         asio::ip::udp::socket receive_pointcloud_socket;
         asio::ip::udp::socket receive_imu_socket;
         std::vector<Point> points;
-        std::unordered_map<asio::ip::address, double, IpAddressHasher> delta_time_map;
+        std::unordered_map<asio::ip::address, int64_t, IpAddressHasher> delta_time_map;// host_ns - lidar_ns
         std::function<void(const asio::ip::address &lidar_ip, const std::vector<Point> &points)> on_receive_pointcloud;
         std::function<void(const asio::ip::address &lidar_ip, const ImuMsg &imu_msg)> on_receive_imu;
 

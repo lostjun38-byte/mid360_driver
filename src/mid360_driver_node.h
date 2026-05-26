@@ -7,6 +7,7 @@
 #pragma once
 
 #include "mid360_driver.h"
+#include <livox_ros_driver2/msg/custom_msg.hpp>
 #include <mutex>
 #include <rclcpp/publisher.hpp>
 #include <rclcpp/rclcpp.hpp>
@@ -16,6 +17,11 @@
 
 namespace mid360_driver {
 
+    enum class PublishType : std::uint8_t {
+        PointCloud2,
+        Custom
+    };
+
     class LidarPublisher {
     private:
         std::vector<Point> points_wait_to_publish;
@@ -23,15 +29,20 @@ namespace mid360_driver {
         std::vector<Point> points_to_publish;
         std::vector<ImuMsg> imu_to_publish;
         bool is_init = false;
+        PublishType publish_type = PublishType::PointCloud2;
+        uint8_t lidar_id = 0;
         std::shared_ptr<rclcpp::Publisher<sensor_msgs::msg::PointCloud2>> pointcloud_publisher;
+        std::shared_ptr<rclcpp::Publisher<livox_ros_driver2::msg::CustomMsg>> custom_publisher;
         std::shared_ptr<rclcpp::Publisher<sensor_msgs::msg::Imu>> imu_publisher;
 
     public:
         LidarPublisher() = default;
 
-        void make_sure_init(rclcpp::Node &node, const std::string &lidar_topic, const std::string &imu_topic);
+        void make_sure_init(rclcpp::Node &node, const std::string &lidar_topic, const std::string &imu_topic, PublishType type);
 
-        void make_sure_init(rclcpp::Node &node, const std::string &lidar_topic, const std::string &imu_topic, const asio::ip::address &lidar_ip);
+        void make_sure_init(rclcpp::Node &node, const std::string &lidar_topic, const std::string &imu_topic, PublishType type, const asio::ip::address &lidar_ip);
+
+        void set_lidar_id(uint8_t id);
 
         void on_receive_pointcloud(const std::vector<Point> &points);
 
@@ -43,6 +54,10 @@ namespace mid360_driver {
 
         void publish_pointcloud(const std::string &frame_id) const;
 
+        void publish_custom(const std::string &frame_id) const;
+
+        void publish_lidar(const std::string &frame_id) const;
+
         void publish_imu(const std::string &frame_id) const;
     };
 
@@ -53,7 +68,7 @@ namespace mid360_driver {
         std::thread io_thread;
         std::unique_ptr<mid360_driver::Mid360Driver> mid360_driver;
         LidarPublisher lidar_publisher;
-        std::unordered_map<asio::ip::address, LidarPublisher, IpAddressHasher> muti_lidar_publisher;
+        std::unordered_map<asio::ip::address, std::unique_ptr<LidarPublisher>, IpAddressHasher> muti_lidar_publisher;
         std::vector<std::pair<asio::ip::address, LidarPublisher *>> muti_lidar_publisher_temp;
         rclcpp::TimerBase::SharedPtr publish_pointcloud_timer;
         rclcpp::TimerBase::SharedPtr publish_imu_timer;

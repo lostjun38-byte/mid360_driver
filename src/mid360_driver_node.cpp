@@ -10,6 +10,10 @@ namespace mid360_driver {
 
     static constexpr uint64_t kNsPerSec = 1'000'000'000ULL;
 
+    // 点云发布端历史深度。进程内通信不使用发布端缓存；跨进程时 DDS 写端会按此深度
+    // 保留历史样本，原先的 1000 帧点云可能占用数百 MB，故只保留少量帧。IMU 消息很小，保持 1000。
+    static constexpr std::size_t kLidarQueueDepth = 10;
+
     static inline void fill_stamp_from_ns(builtin_interfaces::msg::Time &stamp, uint64_t ts_ns) {
         stamp.sec = static_cast<int32_t>(ts_ns / kNsPerSec);
         stamp.nanosec = static_cast<uint32_t>(ts_ns % kNsPerSec);
@@ -19,9 +23,9 @@ namespace mid360_driver {
         if (!is_init) {
             publish_type = type;
             if (publish_type == PublishType::Custom) {
-                custom_publisher = node.create_publisher<livox_ros_driver2::msg::CustomMsg>(lidar_topic, 1000);
+                custom_publisher = node.create_publisher<livox_ros_driver2::msg::CustomMsg>(lidar_topic, kLidarQueueDepth);
             } else {
-                pointcloud_publisher = node.create_publisher<sensor_msgs::msg::PointCloud2>(lidar_topic, 1000);
+                pointcloud_publisher = node.create_publisher<sensor_msgs::msg::PointCloud2>(lidar_topic, kLidarQueueDepth);
             }
             imu_publisher = node.create_publisher<sensor_msgs::msg::Imu>(imu_topic, 1000);
             is_init = true;
@@ -43,9 +47,9 @@ namespace mid360_driver {
             lidar_ip_str.push_back('_');
             lidar_ip_str.append(std::to_string(static_cast<int>(lidar_ip_bytes[3])));
             if (publish_type == PublishType::Custom) {
-                custom_publisher = node.create_publisher<livox_ros_driver2::msg::CustomMsg>(lidar_topic + lidar_ip_str, 1000);
+                custom_publisher = node.create_publisher<livox_ros_driver2::msg::CustomMsg>(lidar_topic + lidar_ip_str, kLidarQueueDepth);
             } else {
-                pointcloud_publisher = node.create_publisher<sensor_msgs::msg::PointCloud2>(lidar_topic + lidar_ip_str, 1000);
+                pointcloud_publisher = node.create_publisher<sensor_msgs::msg::PointCloud2>(lidar_topic + lidar_ip_str, kLidarQueueDepth);
             }
             imu_publisher = node.create_publisher<sensor_msgs::msg::Imu>(imu_topic + lidar_ip_str, 1000);
             is_init = true;
@@ -84,7 +88,9 @@ namespace mid360_driver {
                 t_min_ns = point.timestamp;
             }
         }
-        sensor_msgs::msg::PointCloud2 msg;
+        // 在堆上构造并以 unique_ptr 发布：进程内订阅者直接接管这块内存，不再拷贝点云。
+        auto msg_ptr = std::make_unique<sensor_msgs::msg::PointCloud2>();
+        auto &msg = *msg_ptr;
         fill_stamp_from_ns(msg.header.stamp, t_min_ns);
         msg.header.frame_id = frame_id;
         msg.width = points_to_publish.size();
@@ -134,7 +140,7 @@ namespace mid360_driver {
             pointer += 2;
         }
         msg.is_dense = true;
-        pointcloud_publisher->publish(msg);
+        pointcloud_publisher->publish(std::move(msg_ptr));
     }
 
     void LidarPublisher::publish_custom(const std::string &frame_id) const {
@@ -147,7 +153,8 @@ namespace mid360_driver {
                 timebase_ns = point.timestamp;
             }
         }
-        livox_ros_driver2::msg::CustomMsg msg;
+        auto msg_ptr = std::make_unique<livox_ros_driver2::msg::CustomMsg>();
+        auto &msg = *msg_ptr;
         fill_stamp_from_ns(msg.header.stamp, timebase_ns);
         msg.header.frame_id = frame_id;
         msg.timebase = timebase_ns;
@@ -165,7 +172,7 @@ namespace mid360_driver {
             pt.tag = p.tag;
             pt.line = p.line;
         }
-        custom_publisher->publish(msg);
+        custom_publisher->publish(std::move(msg_ptr));
     }
 
     void LidarPublisher::publish_lidar(const std::string &frame_id) const {
@@ -178,7 +185,8 @@ namespace mid360_driver {
 
     void LidarPublisher::publish_imu(const std::string &frame_id) const {
         for (const auto &imu: imu_to_publish) {
-            sensor_msgs::msg::Imu msg;
+            auto msg_ptr = std::make_unique<sensor_msgs::msg::Imu>();
+            auto &msg = *msg_ptr;
             fill_stamp_from_ns(msg.header.stamp, imu.timestamp);
             msg.header.frame_id = frame_id;
             msg.angular_velocity.x = imu.angular_velocity_x;
@@ -187,7 +195,7 @@ namespace mid360_driver {
             msg.linear_acceleration.x = imu.linear_acceleration_x;
             msg.linear_acceleration.y = imu.linear_acceleration_y;
             msg.linear_acceleration.z = imu.linear_acceleration_z;
-            imu_publisher->publish(msg);
+            imu_publisher->publish(std::move(msg_ptr));
         }
     }
 

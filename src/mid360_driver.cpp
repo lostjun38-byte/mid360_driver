@@ -58,9 +58,9 @@ namespace mid360_driver {
     };
 
     struct CartesianLowPoint {
-        int16_t x;           // unit:mm
-        int16_t y;           // unit:mm
-        int16_t z;           // unit:mm
+        int16_t x;           // unit:cm
+        int16_t y;           // unit:cm
+        int16_t z;           // unit:cm
         uint8_t reflectivity;// 反射率
         uint8_t tag;         // 标签
     };
@@ -191,9 +191,9 @@ namespace mid360_driver {
                     }
                     Point point;// NOLINT(cppcoreguidelines-pro-type-member-init)
                     point.timestamp = header_timestamp_ns + static_cast<uint64_t>(interval_ns) * i / denom;
-                    point.x = static_cast<float>(raw_point.x * 0.001);
-                    point.y = static_cast<float>(raw_point.y * 0.001);
-                    point.z = static_cast<float>(raw_point.z * 0.001);
+                    point.x = static_cast<float>(raw_point.x * 0.01);
+                    point.y = static_cast<float>(raw_point.y * 0.01);
+                    point.z = static_cast<float>(raw_point.z * 0.01);
                     point.intensity = raw_point.reflectivity;
                     point.tag = raw_point.tag;
                     point.line = 0;

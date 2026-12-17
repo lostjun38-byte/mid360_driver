@@ -1,6 +1,7 @@
 mid360_driver:
     ros__parameters:
         lidar_topic: /livox/lidar
+        lidar_frame: front_mid360
         imu_topic: /livox/imu
         imu_frame: imu_frame
         lidar_publish_time_interval: 0.1

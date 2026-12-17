@@ -36,7 +36,7 @@ namespace mid360_driver {
         std::shared_ptr<rclcpp::Publisher<sensor_msgs::msg::Imu>> imu_publisher;
 
     public:
-        LidarPublisher() = default;
+        LidarPublisher();
 
         void make_sure_init(rclcpp::Node &node, const std::string &lidar_topic, const std::string &imu_topic, PublishType type);
 
@@ -64,7 +64,9 @@ namespace mid360_driver {
     class Mid360DriverNode : public rclcpp::Node {
     private:
         asio::io_context io_context;
-        std::mutex mutex;
+        std::mutex pointcloud_mutex;
+        std::mutex imu_mutex;
+        std::mutex multi_lidar_mutex;
         std::thread io_thread;
         std::unique_ptr<mid360_driver::Mid360Driver> mid360_driver;
         LidarPublisher lidar_publisher;

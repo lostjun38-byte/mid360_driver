@@ -102,7 +102,8 @@ namespace mid360_driver {
                                const asio::ip::address &host_ip,
                                bool enable_tag_filter,
                                const std::function<void(const asio::ip::address &lidar_ip, const std::vector<Point> &points)> &on_receive_pointcloud,
-                               const std::function<void(const asio::ip::address &lidar_ip, const ImuMsg &imu_msg)> &on_receive_imu)
+                               const std::function<void(const asio::ip::address &lidar_ip, const ImuMsg &imu_msg)> &on_receive_imu,
+                               int udp_receive_buffer_bytes)
         : enable_tag_filter(enable_tag_filter),
           host_ip(host_ip),
           receive_pointcloud_socket(io_context),
@@ -110,8 +111,15 @@ namespace mid360_driver {
           on_receive_pointcloud(on_receive_pointcloud),
           on_receive_imu(on_receive_imu) {
         receive_pointcloud_socket.open(asio::ip::udp::v4());
-        receive_pointcloud_socket.bind(asio::ip::udp::endpoint(host_ip, 56301));
         receive_imu_socket.open(asio::ip::udp::v4());
+        if (udp_receive_buffer_bytes > 0) {
+            asio::error_code ec;
+            receive_pointcloud_socket.set_option(
+                asio::socket_base::receive_buffer_size(udp_receive_buffer_bytes), ec);
+            receive_imu_socket.set_option(
+                asio::socket_base::receive_buffer_size(udp_receive_buffer_bytes), ec);
+        }
+        receive_pointcloud_socket.bind(asio::ip::udp::endpoint(host_ip, 56301));
         receive_imu_socket.bind(asio::ip::udp::endpoint(host_ip, 56401));
         co_spawn(io_context, receive_pointcloud(), asio::detached);
         co_spawn(io_context, receive_imu(), asio::detached);
@@ -143,17 +151,23 @@ namespace mid360_driver {
             const auto &header = *reinterpret_cast<const DataHeader *>(buffer);
             uint64_t header_timestamp_ns = header.timestamp;
             if (header.time_type == TimestampType::kTimestampTypeNoSync) {
-                // ⚠ TS1: NoSync 模式下仅在首包计算一次 host↔lidar delta，后续不再做 drift correction。
-                // 长时间运行 host 和 lidar 晶振漂移（典型 ~10ppm，即每小时 ~36ms）会累积误差，
-                // SLAM/LIO 精度会逐渐恶化。生产环境强烈建议使用 PTP 或 GPS 时间同步。
-                auto [iter, inserted] = delta_time_map.try_emplace(sender_endpoint.address());
+                // NoSync 模式：首包锁存 host↔lidar 偏置；随后采用极慢的一阶低通（α=1e-4，~60 s 时间常数）
+                // 持续吸收 10-50 ppm 晶振漂移，同时在大跳变（>50 ms）时重锁存，避免长时间运行偏离主机时钟。
+                const uint64_t now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                std::chrono::system_clock::now().time_since_epoch())
+                                                .count();
+                const int64_t measured_delta =
+                    static_cast<int64_t>(now_ns) - static_cast<int64_t>(header_timestamp_ns);
+                auto [iter, inserted] = delta_time_map.try_emplace(sender_endpoint.address(), measured_delta);
                 if (inserted) {
-                    const uint64_t now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                                    std::chrono::system_clock::now().time_since_epoch())
-                                                    .count();
-                    iter->second = static_cast<int64_t>(now_ns) - static_cast<int64_t>(header_timestamp_ns);
                     header_timestamp_ns = now_ns;
                 } else {
+                    const int64_t diff = measured_delta - iter->second;
+                    if (diff > 50'000'000LL || diff < -50'000'000LL) {
+                        iter->second = measured_delta;
+                    } else {
+                        iter->second += diff / 10000;
+                    }
                     header_timestamp_ns = static_cast<uint64_t>(static_cast<int64_t>(header_timestamp_ns) + iter->second);
                 }
             }
@@ -239,14 +253,21 @@ namespace mid360_driver {
             const auto &header = *reinterpret_cast<const DataHeader *>(buffer);
             uint64_t header_timestamp_ns = header.timestamp;
             if (header.time_type == TimestampType::kTimestampTypeNoSync) {
-                auto [iter, inserted] = delta_time_map.try_emplace(sender_endpoint.address());
+                const uint64_t now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                std::chrono::system_clock::now().time_since_epoch())
+                                                .count();
+                const int64_t measured_delta =
+                    static_cast<int64_t>(now_ns) - static_cast<int64_t>(header_timestamp_ns);
+                auto [iter, inserted] = delta_time_map.try_emplace(sender_endpoint.address(), measured_delta);
                 if (inserted) {
-                    const uint64_t now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                                    std::chrono::system_clock::now().time_since_epoch())
-                                                    .count();
-                    iter->second = static_cast<int64_t>(now_ns) - static_cast<int64_t>(header_timestamp_ns);
                     header_timestamp_ns = now_ns;
                 } else {
+                    const int64_t diff = measured_delta - iter->second;
+                    if (diff > 50'000'000LL || diff < -50'000'000LL) {
+                        iter->second = measured_delta;
+                    } else {
+                        iter->second += diff / 10000;
+                    }
                     header_timestamp_ns = static_cast<uint64_t>(static_cast<int64_t>(header_timestamp_ns) + iter->second);
                 }
             }

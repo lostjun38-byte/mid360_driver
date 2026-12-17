@@ -56,7 +56,8 @@ namespace mid360_driver {
                      const asio::ip::address &host_ip,
                      bool enable_tag_filter,
                      const std::function<void(const asio::ip::address &lidar_ip, const std::vector<Point> &points)> &on_receive_pointcloud,
-                     const std::function<void(const asio::ip::address &lidar_ip, const ImuMsg &imu_msg)> &on_receive_imu);
+                     const std::function<void(const asio::ip::address &lidar_ip, const ImuMsg &imu_msg)> &on_receive_imu,
+                     int udp_receive_buffer_bytes = 4 * 1024 * 1024);
 
         ~Mid360Driver();
 
